@@ -28,8 +28,7 @@ namespace SylphyHorn.UI.Bindings
 	{
 		private const uint _taskbarDeskbandTooltipLookDisabledValue = uint.MaxValue;
 
-		private static bool _restartRequired;
-		private static readonly string _defaultCulture = Settings.General.Culture;
+
 		private static string _exportOrImportFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
 
 		private readonly HookService _hookService;
@@ -75,8 +74,6 @@ namespace SylphyHorn.UI.Bindings
 		public IReadOnlyCollection<DisplayViewModel<uint>> Displays { get; }
 
 		public IReadOnlyCollection<LicenseViewModel> Licenses { get; }
-
-		public bool RestartRequired => _restartRequired;
 
 		public bool IsWindows10OrEarlier => !ProductInfo.IsWallpaperSupportBuild;
 
@@ -152,10 +149,12 @@ namespace SylphyHorn.UI.Bindings
 							this._startupScheduler.Unregister();
 						}
 					}
-					catch (UnauthorizedAccessException)
-					{
-						return;
-					}
+                    catch (Exception ex)
+                    {
+                        LoggingService.Instance.Register("Startup", ex.ToString());
+                        MessageBox.Show(string.Format(Resources.Startup_Failed, ex.Message), Resources.Settings_Startup,
+                            MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
 					finally
 					{
 						this._HasStartupScheduler = this._startupScheduler.IsExists;
@@ -186,10 +185,7 @@ namespace SylphyHorn.UI.Bindings
 				if (Settings.General.Culture != value)
 				{
 					Settings.General.Culture.Value = value;
-					_restartRequired = value != _defaultCulture;
-
 					this.RaisePropertyChanged();
-					this.RaisePropertyChanged(nameof(this.RestartRequired));
 				}
 			}
 		}
@@ -706,14 +702,14 @@ namespace SylphyHorn.UI.Bindings
 				{
 					return Settings.General.SimpleNotification
 						? $"{this.CurrentDesktop.NumberText}. {this.CurrentDesktop.Name}"
-						: $"Desktop {this.CurrentDesktop.NumberText}: {this.CurrentDesktop.Name}";
+						: string.Format(Resources.Notification_Desktop, this.CurrentDesktop.NumberText) + ": " + this.CurrentDesktop.Name;
 				}
 				else
 				{
 					var numberText = this.CurrentDesktop != null ? this.CurrentDesktop.NumberText : "1";
 					return Settings.General.SimpleNotification
-						? $"Desktop {numberText}"
-						: $"Current Desktop: Desktop {numberText}";
+						? string.Format(Resources.Notification_Desktop, numberText)
+						: string.Format(Resources.Notification_CurrentDesktop, numberText);
 				}
 			}
 		}
@@ -731,6 +727,7 @@ namespace SylphyHorn.UI.Bindings
 				{
 					this._NotificationBackgroundColor = value;
 
+					this.RefreshNotificationBackground();
 					this.RaisePropertyChanged();
 					this.RaisePropertyChanged(nameof(this.NotificationBackground));
 				}
@@ -739,8 +736,32 @@ namespace SylphyHorn.UI.Bindings
 
 		#endregion
 
-		public Brush NotificationBackground => new SolidColorBrush(this.NotificationBackgroundColor)
-		{ Opacity = WindowsTheme.Transparency.Current ? 0.8 : 1.0 };
+		private SolidColorBrush _notificationBackground = FrozenBrush(Colors.Transparent, 1);
+
+		public Brush NotificationBackground => this._notificationBackground;
+
+		private void RefreshNotificationBackground()
+		{
+			this._notificationBackground = FrozenBrush(
+				this.NotificationBackgroundColor,
+				WindowsTheme.Transparency.Current ? 0.8 : 1.0);
+		}
+
+		private void RefreshTaskbarBackground()
+		{
+			var color = WindowsTheme.ColorPrevalence.Current
+				? ImmersiveColor.GetColorByTypeName(ImmersiveColorNames.SystemAccentDark1)
+				: ImmersiveColor.GetColorByTypeName(ImmersiveColorNames.DarkChromeMedium);
+			this._taskbarBackground = FrozenBrush(color, WindowsTheme.Transparency.Current ? 0.8 : 1.0);
+			this.RaisePropertyChanged(nameof(this.TaskbarBackground));
+		}
+
+		private static SolidColorBrush FrozenBrush(Color color, double opacity)
+		{
+			var brush = new SolidColorBrush(color) { Opacity = opacity };
+			brush.Freeze();
+			return brush;
+		}
 
 		#region NotificationForegroundColor notification property
 
@@ -755,6 +776,7 @@ namespace SylphyHorn.UI.Bindings
 				{
 					this._NotificationForegroundColor = value;
 
+					this._notificationForeground = FrozenBrush(value, 1);
 					this.RaisePropertyChanged();
 					this.RaisePropertyChanged(nameof(this.NotificationForeground));
 				}
@@ -763,12 +785,13 @@ namespace SylphyHorn.UI.Bindings
 
 		#endregion
 
-		public Brush NotificationForeground => new SolidColorBrush(this.NotificationForegroundColor);
+		private SolidColorBrush _notificationForeground = FrozenBrush(Colors.Transparent, 1);
 
-		public Brush TaskbarBackground => new SolidColorBrush(WindowsTheme.ColorPrevalence.Current
-			? ImmersiveColor.GetColorByTypeName(ImmersiveColorNames.SystemAccentDark1)
-			: ImmersiveColor.GetColorByTypeName(ImmersiveColorNames.DarkChromeMedium))
-		{ Opacity = WindowsTheme.Transparency.Current ? 0.8 : 1.0 };
+		public Brush NotificationForeground => this._notificationForeground;
+
+		private SolidColorBrush _taskbarBackground = FrozenBrush(Colors.Transparent, 1);
+
+		public Brush TaskbarBackground => this._taskbarBackground;
 
 		public bool IsShortcutKeyOfSwitchToIndicesLarger => Settings.ShortcutKey.SwitchToIndices.Count > Desktops.Length;
 
@@ -800,11 +823,15 @@ namespace SylphyHorn.UI.Bindings
 
 			this._startup = new Startup();
 			this._startupScheduler = new StartupScheduler();
+			// Cached brushes need their persisted values before the first binding evaluation.
+			this.RefreshNotificationBackground();
+			this.RefreshTaskbarBackground();
+			this.RefreshTaskbarDeskbandFontBrush();
 
-			this.Cultures = new[] { new DisplayViewModel<string> { Display = "(auto)", } }
+			this.Cultures = new[] { new DisplayViewModel<string> { Display = Resources.Common_Automatic, } }
 				.Concat(ResourceService.Current.SupportedCultures
-					.Select(x => new DisplayViewModel<string> { Display = x.NativeName, Value = x.Name, })
-					.OrderBy(x => x.Display))
+					.Select(x => new DisplayViewModel<string> { Display = x.Name == "pt-BR" ? "Português (Brasil)" : x.NativeName, Value = x.Name, })
+					.OrderBy(x => x.Display, System.Collections.Generic.Comparer<string>.Create((a, b) => System.Globalization.CultureInfo.CurrentCulture.CompareInfo.Compare(a, b, System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreNonSpace))))
 				.ToList();
 
 			this.WallpaperPositions = new[]
@@ -883,7 +910,7 @@ namespace SylphyHorn.UI.Bindings
 
 			this.TaskbarDeskbandNumberWrappers = new[]
 			{
-				new DisplayViewModel<uint> { Display = "None", Value = GeneralSettings.TaskbarDeskbandNumberWrapperNoneValue, },
+				new DisplayViewModel<uint> { Display = Resources.Common_None, Value = GeneralSettings.TaskbarDeskbandNumberWrapperNoneValue, },
 				new DisplayViewModel<uint> { Display = "[ ]", Value = GeneralSettings.TaskbarDeskbandNumberWrapperSquareValue, },
 				new DisplayViewModel<uint> { Display = "( )", Value = GeneralSettings.TaskbarDeskbandNumberWrapperRoundValue, },
 				new DisplayViewModel<uint> { Display = "{ }", Value = GeneralSettings.TaskbarDeskbandNumberWrapperCurlyValue, },
@@ -905,7 +932,7 @@ namespace SylphyHorn.UI.Bindings
 
 			this.TaskbarDeskbandFontRenderingModes = new[]
 			{
-				new DisplayViewModel<uint> { Display = "GDI (MacType compatible)", Value = GeneralSettings.TaskbarDeskbandFontRenderingModeGdiValue, },
+				new DisplayViewModel<uint> { Display = Resources.Settings_GdiCompatible, Value = GeneralSettings.TaskbarDeskbandFontRenderingModeGdiValue, },
 				new DisplayViewModel<uint> { Display = "GDI+", Value = GeneralSettings.TaskbarDeskbandFontRenderingModeGdiPlusValue, },
 				new DisplayViewModel<uint> { Display = "DirectWrite", Value = GeneralSettings.TaskbarDeskbandFontRenderingModeDirectWriteValue, },
 			}.ToList();
@@ -1093,13 +1120,18 @@ namespace SylphyHorn.UI.Bindings
 				.RegisterListener(_ => this.UpdateNotificationColor(this.NotificationWindowStyle))
 				.AddTo(this);
 			WindowsTheme.ColorPrevalence
-				.RegisterListener(_ => this.RaisePropertyChanged(nameof(this.TaskbarBackground)))
+				.RegisterListener(_ => this.RefreshTaskbarBackground())
 				.AddTo(this);
 			WindowsTheme.Transparency
-				.RegisterListener(_ => this.UpdateNotificationColor(this.NotificationWindowStyle))
+				.RegisterListener(_ =>
+				{
+					this.UpdateNotificationColor(this.NotificationWindowStyle);
+					this.RefreshNotificationBackground();
+					this.RaisePropertyChanged(nameof(this.NotificationBackground));
+				})
 				.AddTo(this);
 			WindowsTheme.Transparency
-				.RegisterListener(_ => this.RaisePropertyChanged(nameof(this.TaskbarBackground)))
+				.RegisterListener(_ => this.RefreshTaskbarBackground())
 				.AddTo(this);
 
 			Disposable.Create(() => LocalSettingsProvider.Instance.SaveAsync().Wait())
@@ -1124,6 +1156,17 @@ namespace SylphyHorn.UI.Bindings
 		}
 
 		[UsedImplicitly]
+        public void OpenAlwaysOnTopColorDialog()
+        {
+            using (var dialog = new FormsColorDialog { FullOpen = true })
+            {
+                if (TryGetDrawingColor(Settings.General.AlwaysOnTopBorderColor.Value, out var color)) dialog.Color = color;
+                if (dialog.ShowDialog() == FormsDialogResult.OK)
+                    Settings.General.AlwaysOnTopBorderColor.Value = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}";
+            }
+        }
+
+        [UsedImplicitly]
 		public void OpenTaskbarDeskbandFontColorDialog()
 		{
 			using (var dialog = new FormsColorDialog { FullOpen = true })
@@ -1148,6 +1191,7 @@ namespace SylphyHorn.UI.Bindings
 				if (Settings.General.TaskbarDeskbandFontColor.Value != value)
 				{
 					Settings.General.TaskbarDeskbandFontColor.Value = value;
+					this.RefreshTaskbarDeskbandFontBrush();
 					this.RaisePropertyChanged();
 					this.RaisePropertyChanged(nameof(this.TaskbarDeskbandFontColorBrush));
 				}
@@ -1168,17 +1212,18 @@ namespace SylphyHorn.UI.Bindings
 			}
 		}
 
-		public Brush TaskbarDeskbandFontColorBrush
-		{
-			get
-			{
-				if (!TryGetDrawingColor(this.TaskbarDeskbandFontColor, out var color))
-				{
-					color = System.Drawing.ColorTranslator.FromHtml(GeneralSettings.TaskbarDeskbandFontColorDefaultValue);
-				}
+		private SolidColorBrush _taskbarDeskbandFontColorBrush = FrozenBrush(Colors.White, 1);
 
-				return new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+		public Brush TaskbarDeskbandFontColorBrush => this._taskbarDeskbandFontColorBrush;
+
+		private void RefreshTaskbarDeskbandFontBrush()
+		{
+			if (!TryGetDrawingColor(this.TaskbarDeskbandFontColor, out var color))
+			{
+				color = System.Drawing.ColorTranslator.FromHtml(GeneralSettings.TaskbarDeskbandFontColorDefaultValue);
 			}
+
+			this._taskbarDeskbandFontColorBrush = FrozenBrush(Color.FromRgb(color.R, color.G, color.B), 1);
 		}
 
 		public int TaskbarDeskbandPositionOffset
@@ -1365,7 +1410,7 @@ namespace SylphyHorn.UI.Bindings
 		}
 
 		[UsedImplicitly]
-		public void OpenImportPathDialog()
+		public async void OpenImportPathDialog()
 		{
 			var provider = LocalSettingsProvider.Instance;
 			var message = new OpeningFileSelectionMessage("Window.OpenImportPathDialog.Open")
@@ -1380,23 +1425,25 @@ namespace SylphyHorn.UI.Bindings
 
 			if (message.Response != null && message.Response.Length > 0 && !string.IsNullOrEmpty(message.Response[0]))
 			{
-				var hookDisposable = this._hookService?.Suspend();
-
-				var filePath = message.Response[0];
-				_exportOrImportFolder = Path.GetDirectoryName(filePath);
-
-				provider.ImportAsync(filePath).Wait();
-
-				this.SynchronizeDesktopsWithSettingsIfRequired();
-				this.NotifyOfAllPropertiesChanged();
-				hookDisposable?.Dispose();
-
-				provider.SaveAsync().Forget();
+				try
+				{
+					// The using block releases capture even if synchronization or UI operations fail.
+					using (this._hookService?.Suspend())
+					{
+						var filePath = message.Response[0];
+						_exportOrImportFolder = Path.GetDirectoryName(filePath);
+						await provider.ImportAsync(filePath);
+						this.SynchronizeDesktopsWithSettingsIfRequired();
+						this.NotifyOfAllPropertiesChanged();
+						await provider.SaveAsync();
+					}
+				}
+				catch (Exception ex) { LoggingService.Instance.Register(ex); }
 			}
 		}
 
 		[UsedImplicitly]
-		public void ResetSettings()
+		public async void ResetSettings()
 		{
 			var message = new ConfirmationMessage("", "", "Window.ResetSettingsDialog.Confirm")
 			{
@@ -1410,16 +1457,20 @@ namespace SylphyHorn.UI.Bindings
 
 			if (message.Response ?? false)
 			{
-				var hookDisposable = this._hookService?.Suspend();
-
-				var provider = LocalSettingsProvider.Instance;
-				provider.Clear();
-				provider.SaveAsync()
-					.ContinueWith(_ => SettingsService.Synchronize(overrideDesktops: false))
-					.ContinueWith(_ => this._Desktops = VirtualDesktopViewModel.CreateAll())
-					.ContinueWith(_ => this.NotifyOfAllPropertiesChanged())
-					.ContinueWith(_ => hookDisposable?.Dispose())
-					.Forget();
+				try
+				{
+					using (this._hookService?.Suspend())
+					{
+						var provider = LocalSettingsProvider.Instance;
+						provider.Clear();
+						await provider.SaveAsync();
+						// Resume on the WPF dispatcher rather than using ContinueWith on the thread pool.
+						SettingsService.Synchronize(overrideDesktops: false);
+						this._Desktops = VirtualDesktopViewModel.CreateAll();
+						this.NotifyOfAllPropertiesChanged();
+					}
+				}
+				catch (Exception ex) { LoggingService.Instance.Register(ex); }
 			}
 		}
 
@@ -1453,7 +1504,7 @@ namespace SylphyHorn.UI.Bindings
 		public void ResizeShortcutListToFit(string propName)
 		{
 			var propList = this.GetShortcutListFromSettings(Settings.ShortcutKey, propName);
-			
+
 			if (propList == null) return;
 
 			var count = VirtualDesktopService.Count;
@@ -1557,7 +1608,7 @@ namespace SylphyHorn.UI.Bindings
 		{
 			var index = VirtualDesktop.Current.Index;
 			if (this._Desktops == null || index >= this._Desktops.Length) this._Desktops = VirtualDesktopViewModel.CreateAll();
-			
+
 			this.CurrentDesktop = this.Desktops[index];
 
 			if (this.CurrentDesktop.HasWallpaper) this.PreviewBackgroundPath = this.CurrentDesktop.WallpaperPath;

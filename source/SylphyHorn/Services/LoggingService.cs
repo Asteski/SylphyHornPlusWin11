@@ -24,6 +24,14 @@ namespace SylphyHorn.Services
 		public void Register(ILog log)
 		{
 			this.Logs.Add(log);
+			// Shortcut diagnostics are frequent; keep the in-memory history bounded.
+			while (this.Logs.Count > 1000) this.Logs.RemoveAt(0);
+		}
+
+		public void Register(string header, string content)
+		{
+			// Local diagnostics only; do not forward keyboard events to telemetry.
+			this.Register(new Log(header, content));
 		}
 
 		public void Register(Exception exception)
@@ -50,6 +58,12 @@ namespace SylphyHorn.Services
 			public string Header { get; }
 
 			public string Content { get; }
+
+			public Log(string header, string content)
+			{
+				this.Header = header;
+				this.Content = content;
+			}
 
 			public Log(Exception ex)
 			{

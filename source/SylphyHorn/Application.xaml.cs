@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -26,6 +26,8 @@ namespace SylphyHorn
 #endif
 
 		private readonly LivetCompositeDisposable _compositeDisposable = new LivetCompositeDisposable();
+		private Mutex _singleInstance;
+        private bool _startupCompleted;
 
 		internal HookService HookService { get; private set; }
 
@@ -50,14 +52,23 @@ namespace SylphyHorn
 
 			if (!this.WaitUntilExplorerStarts())
 			{
-				MessageBox.Show("This application must start after Explorer is launched.", "Not ready", MessageBoxButton.OK, MessageBoxImage.Stop);
+				MessageBox.Show(global::SylphyHorn.Properties.Resources.App_ExplorerRequired, global::SylphyHorn.Properties.Resources.App_NotReady, MessageBoxButton.OK, MessageBoxImage.Stop);
 				this.Shutdown();
 				return;
 			}
 
 #if !DEBUG
-			var appInstance = new MetroTrilithon.Desktop.ApplicationInstance().AddTo(this);
-			if (appInstance.IsFirst || Args.Restarted.HasValue)
+			// ApplicationInstance from the net48 DLL uses Remoting, which .NET 11 does not load.
+			var createdNew = false;
+			try
+			{
+				this._singleInstance = new Mutex(false, @"Local\SylphyHornPlus.SingleInstance", out createdNew);
+			}
+			catch (AbandonedMutexException)
+			{
+				createdNew = true;
+			}
+			if (createdNew)
 #endif
 			{
 				if (ProductInfo.OSBuild >= 14393)
@@ -74,9 +85,28 @@ namespace SylphyHorn
 					ThemeService.Current.Register(this, Theme.Windows, Accent.Windows);
 
 					this.HookService = new HookService().AddTo(this);
+					var whatsAppCompatibility = new WhatsAppClickThroughService(
+						ex => VisualHelper.InvokeOnUIDispatcher(() => LoggingService.Instance.Register(ex))).AddTo(this);
+					Settings.General.WhatsAppClickThrough.Subscribe(whatsAppCompatibility.SetEnabled).AddTo(this);
+					var keepScreenActive = new KeepScreenActiveService(ex =>
+						this.Dispatcher.BeginInvoke(new Action(() =>
+						{
+							LoggingService.Instance.Register("Manter tela ativa", ex.ToString());
+							Settings.General.KeepScreenActive.Value = false;
+							MessageBox.Show(global::SylphyHorn.Properties.Resources.Settings_KeepScreenActiveFailed + "\n\n" + ex.Message,
+								ProductInfo.Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+						}))).AddTo(this);
+					Settings.General.KeepScreenActive.Subscribe(enabled =>
+					{
+						keepScreenActive.SetEnabled(enabled);
+						LocalSettingsProvider.Instance.SaveAsync().Forget();
+					}).AddTo(this);
+
 
 					var preparation = new ApplicationPreparation(this.HookService, this.Shutdown, this);
 					this.TaskTrayIcon = preparation.CreateTaskTrayIcon().AddTo(this);
+					// The icon used to wait for the virtual desktop service. If that continuation fails, the tray never appears.
+					this.TaskTrayIcon.Show();
 					this.TaskbarDeskbandService = new TaskbarDeskbandService().AddTo(this);
 
 					if (Settings.General.FirstTime)
@@ -117,7 +147,7 @@ namespace SylphyHorn
 								LoggingService.Instance.Register(ex2);
 							}
 						}
-						this.RestartOrShutdown("Virtual desktop initialization is failed.", "Virtual Desktop Initialization Failed");
+						this.RestartOrShutdown(global::SylphyHorn.Properties.Resources.App_DesktopFailed, global::SylphyHorn.Properties.Resources.App_DesktopFailedTitle);
 					};
 					preparation.PrepareVirtualDesktop();
 
@@ -125,26 +155,18 @@ namespace SylphyHorn
 					WallpaperService.Instance.AddTo(this);
 					ApplicationRoutingService.Instance.AddTo(this);
 
-#if !DEBUG
-					appInstance.CommandLineArgsReceived += (sender, message) =>
-					{
-						var args = new CommandLineArgs(message.CommandLineArgs);
-						if (args.Setup) this.SetupShortcut();
-					};
-#endif
-
 					base.OnStartup(e);
+                    this._startupCompleted = true;
 				}
 				else
 				{
-					MessageBox.Show("This application is supported on Windows 10 Anniversary Update (build 14393) or later.", "Not supported", MessageBoxButton.OK, MessageBoxImage.Stop);
+					MessageBox.Show(global::SylphyHorn.Properties.Resources.App_Unsupported, global::SylphyHorn.Properties.Resources.App_UnsupportedTitle, MessageBoxButton.OK, MessageBoxImage.Stop);
 					this.Shutdown();
 				}
 			}
 #if !DEBUG
 			else
 			{
-				appInstance.SendCommandLineArgs(e.Args);
 				this.Shutdown();
 			}
 #endif
@@ -193,7 +215,12 @@ namespace SylphyHorn
 		private void HandleDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs args)
 		{
 			LoggingService.Instance.Register(args.Exception);
+			System.IO.File.AppendAllText(
+				System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sylphyhorn-startup.txt"),
+				args.Exception + System.Environment.NewLine);
 			args.Handled = true;
+            // A failed startup must not leave a headless process holding the single-instance lock.
+            if (!this._startupCompleted) this.Shutdown(-1);
 		}
 
 		private bool WaitUntilExplorerStarts()
@@ -221,7 +248,7 @@ namespace SylphyHorn
 		private void RestartOrShutdown(string message, string caption)
 		{
 			var result = MessageBox.Show(
-				$"{message}\n\nDo you want to restart {ProductInfo.Title} now?",
+				message + "\n\n" + string.Format(global::SylphyHorn.Properties.Resources.App_RestartQuestion, ProductInfo.Title),
 				caption,
 				MessageBoxButton.YesNo,
 				MessageBoxImage.Stop
@@ -249,6 +276,14 @@ namespace SylphyHorn
 		void IDisposable.Dispose()
 		{
 			this._compositeDisposable.Dispose();
+			this.ReleaseSingleInstance();
+		}
+
+		internal void ReleaseSingleInstance()
+		{
+			var mutex = this._singleInstance;
+			this._singleInstance = null;
+			mutex?.Dispose();
 		}
 
 		#endregion
